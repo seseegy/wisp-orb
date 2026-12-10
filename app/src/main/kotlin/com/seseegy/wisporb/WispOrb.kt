@@ -27,13 +27,14 @@ import kotlin.math.sin
 import kotlin.math.sqrt
 
 // Port deterministik dari Wisp orb OpenCode (g3e.java shader AGSL + i3e + b3d.c + r3e).
-// Satu frame beku: mode thinking ("Bekerja"), t = 1.0s, supaya golden stabil.
+// Mode thinking ("Bekerja"). Satu frame beku pakai t = 1.0s; video pakai WispOrbState
+// yang dimajukan per frame supaya phosphor + channel suara kontinu.
 
 private const val COLS = 40
 private const val PITCH = 2.2f
 private const val RADIUS = 33.44f // pt = 0.5 * diameter 88 * restScale 0.76
 
-private data class Cell(
+data class Cell(
     val x: Float,
     val y: Float,
     val dotR: Float,
@@ -47,21 +48,67 @@ private fun smoothstep(e0: Float, e1: Float, x: Float): Float {
     return t * t * (3 - 2 * t)
 }
 
-/** Sel dot untuk mode thinking pada t = 1.0s. Tanpa phosphor trailing (golden = frame beku). */
-private fun thinkingCells(): List<Cell> {
+/** Channel suara ala r3e.java (level, reservoir, energy). */
+private class VoiceChannel(level: Float) {
+    var level = level
+        private set
+    private var reservoir = 1.75f * level * level * 1.8f
+
+    fun energy(): Float = 1f - exp(-reservoir * 1.45f)
+
+    fun step(target: Float, dt: Float = 1f / 240f) {
+        val tau = if (target > level) 0.035f else 0.095f
+        level += (target - level) * (1f - exp(-dt / tau))
+        reservoir = max((((1.75f * level) * level) - (reservoir / 1.8f)) * dt + reservoir, 0f)
+    }
+}
+
+/** State animasi yang hidup antar frame (dipakai tes video). */
+class WispOrbState {
+    val phosphor = FloatArray(COLS * COLS)
+    private val chU = VoiceChannel(0.10f)
+    private val chA = VoiceChannel(0.45f)
+    private var lastT = 0f
+
+    /** Majukan channel suara dari lastT ke t dengan substep 1/240 detik. */
+    fun advanceTo(t: Float) {
+        var tt = lastT
+        while (tt < t) {
+            val wobU = 0.5f + 0.5f * sin(tt * 2.3f) * sin(tt * 0.9f + 1.7f)
+            val wobA = 0.5f + 0.5f * sin(tt * 3.1f + 0.6f) * sin(tt * 1.4f)
+            chU.step(0.10f * (0.55f + 0.45f * wobU))
+            chA.step(0.45f * (0.55f + 0.45f * wobA))
+            tt += 1f / 240f
+        }
+        lastT = t
+    }
+
+    fun energies(): Pair<Float, Float> = chU.energy() to chA.energy()
+}
+
+private fun closedFormEnergy(level: Float): Float {
+    val res = 1.75f * level * level * 1.8f
+    return 1f - exp(-res * 1.45f)
+}
+
+/**
+ * Sel dot pada waktu t. Kalau state != null, phosphor diambil dari state (dan
+ * ditulis balik) supaya trailing antar frame kontinu; kalau null, phosphor
+ * dianggap sudah konvergen (= target) untuk satu frame beku.
+ */
+fun thinkingCells(t: Float, state: WispOrbState? = null): List<Cell> {
     val tintBase = floatArrayOf(0.55f, 0.72f, 0.98f)
     val tintCore = floatArrayOf(0.93f, 0.96f, 1.00f)
     val userBase = floatArrayOf(0.60f, 0.90f, 0.98f)
     val agentBase = floatArrayOf(0.44f, 0.91f, 0.68f)
-    fun energy(level: Float): Float {
-        val res = 1.75f * level * level * 1.8f
-        return 1f - exp(-res * 1.45f)
+    val (eU, eA) = if (state != null) {
+        state.advanceTo(t)
+        state.energies()
+    } else {
+        closedFormEnergy(0.10f) to closedFormEnergy(0.45f)
     }
-    val eU = energy(0.10f) // thinking: user 0.10
-    val eA = energy(0.45f) // thinking: agent 0.45
-    val t = 1.0f
-    val px = -0.24f * RADIUS
-    val py = -0.18f * RADIUS
+    val px = (-0.24f + sin(t * 0.41f) * 0.10f) * RADIUS
+    val py = (-0.18f + sin(t * 0.31f + 1.1f) * 0.08f) * RADIUS
     val pupilR = 0.19f * RADIUS
     val irisW = 0.30f * RADIUS
     val off = (COLS - 1) / 2f
@@ -90,6 +137,15 @@ private fun thinkingCells(): List<Cell> {
             var target = (0.16f + 0.52f * nz + 0.42f * (litU * eU + litA * eA)) * 1.15f * well * interf
             target = target.coerceIn(0f, 0.96f)
             target = target.toDouble().pow(1.0 / (1.0 + (2.6 - 1.0) * 0.35)).toFloat()
+            val idx = j * COLS + i
+            val value = if (state != null) {
+                val prev = state.phosphor[idx]
+                val v = prev + (target - prev) * (1f - 0.62f * 0.55f)
+                state.phosphor[idx] = v
+                v
+            } else {
+                target
+            }
             val dotR = 0.78f * 1.12f * (0.72f + 0.28f * nz)
             val halo = max(0f, 0.55f * max(litU * eU, litA * eA) * nz - 0.08f)
             val f = 0.35f + 0.45f * nz
@@ -101,7 +157,7 @@ private fun thinkingCells(): List<Cell> {
             cb += (userBase[2] - cb) * 0.30f * litU * eU + (agentBase[2] - cb) * 0.30f * litA * eA
             val dim = 0.55f + 0.45f * well
             out += Cell(
-                gx, gy, dotR, target, halo,
+                gx, gy, dotR, value, halo,
                 Color(
                     (cr * dim).coerceIn(0f, 1f),
                     (cg * dim).coerceIn(0f, 1f),
@@ -114,8 +170,8 @@ private fun thinkingCells(): List<Cell> {
 }
 
 @Composable
-fun WispOrb(modifier: Modifier = Modifier) {
-    val cells = remember { thinkingCells() }
+fun WispOrb(modifier: Modifier = Modifier, cells: List<Cell>? = null) {
+    val computed = cells ?: remember { thinkingCells(1f) }
     Canvas(modifier) {
         val ppp = size.minDimension / (2f * (RADIUS + 10f))
         val cx = size.width / 2f
@@ -135,7 +191,7 @@ fun WispOrb(modifier: Modifier = Modifier) {
             center = Offset(cx, cy),
         )
         // Halo dulu, baru inti dot.
-        for (c in cells) {
+        for (c in computed) {
             if (c.halo > 0.01f) {
                 drawCircle(
                     color = c.color.copy(alpha = c.halo),
@@ -144,7 +200,7 @@ fun WispOrb(modifier: Modifier = Modifier) {
                 )
             }
         }
-        for (c in cells) {
+        for (c in computed) {
             drawCircle(
                 color = c.color.copy(alpha = c.alpha),
                 radius = c.dotR * ppp,
