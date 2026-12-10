@@ -1,0 +1,57 @@
+name: Record Wisp Orb Video
+
+# Merekam 48 frame Roborazzi (2 detik @ 24fps, mode thinking) lalu menjahitnya
+# jadi MP4 dengan ffmpeg. Dijalankan manual lewat workflow_dispatch.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  record:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Rekam frame Roborazzi
+        run: |
+          chmod +x gradlew
+          ./gradlew :app:recordRoborazziDebug --console=plain --tests "com.seseegy.wisporb.WispOrbVideoTest"
+
+      - name: Jahit frame jadi MP4
+        run: |
+          ls app/screenshots/frames/ | head -5
+          ls app/screenshots/frames/ | wc -l
+          ffmpeg -y -v error -framerate 24 -i app/screenshots/frames/frame_%03d.png \
+            -c:v libx264 -pix_fmt yuv420p -movflags +faststart \
+            app/screenshots/wisp_orb_video.mp4
+          ls -l app/screenshots/wisp_orb_video.mp4
+
+      - name: Upload video sebagai artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: wisp-orb-video
+          path: app/screenshots/wisp_orb_video.mp4
+          if-no-files-found: error
+
+      - name: Commit video ke main
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add app/screenshots/wisp_orb_video.mp4
+          if git diff --cached --quiet; then
+            echo "Video sudah ada — tidak ada yang di-commit."
+            exit 0
+          fi
+          git commit -m "test: record Wisp orb video (thinking, 2s @ 24fps)"
+          git push origin HEAD:main
