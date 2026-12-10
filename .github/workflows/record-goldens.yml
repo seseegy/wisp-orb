@@ -1,0 +1,50 @@
+name: Record Wisp Orb Goldens
+
+# Merekam golden Roborazzi untuk orb OpenCode (port Compose dari shader g3e).
+# Dijalankan manual lewat workflow_dispatch; golden yang direkam di-commit ke main
+# dan di-upload sebagai artifact, supaya bisa diunduh tanpa clone.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  record:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Rekam golden Roborazzi
+        run: ./gradlew :app:recordRoborazziDebug --console=plain --tests "com.seseegy.wisporb.WispOrbScreenshotTest"
+
+      - name: Periksa golden baru
+        run: git status --short app/screenshots/; ls -l app/screenshots/
+
+      - name: Upload golden sebagai artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: wisp-orb-goldens
+          path: app/screenshots/*.png
+          if-no-files-found: error
+
+      - name: Commit golden ke main
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add app/screenshots/wisp_orb_thinking.png app/screenshots/wisp_working_row.png
+          if git diff --cached --quiet; then
+            echo "Golden sudah ada — tidak ada yang di-commit."
+            exit 0
+          fi
+          git commit -m "test: record Wisp orb goldens (thinking + working row)"
+          git push origin HEAD:main
